@@ -360,7 +360,7 @@ app.get('/api/workforce/summary', (req, res) => {
 // MODULE 3: Machine Maintenance & Order Delivery
 // ==========================================
 app.get('/api/machines', (req, res) => {
-  const rows = db.prepare('SELECT * FROM machines ORDER BY status = "Breakdown" DESC, status = "Maintenance" DESC, machine_code ASC').all();
+  const rows = db.prepare(`SELECT * FROM machines ORDER BY status = 'Breakdown' DESC, status = 'Maintenance' DESC, machine_code ASC`).all();
   res.json(rows);
 });
 
@@ -632,7 +632,7 @@ app.patch('/api/purchase-orders/:id', (req, res) => {
 });
 
 app.get('/api/safety', (req, res) => {
-  const rows = db.prepare('SELECT * FROM safety_records ORDER BY status = "Action Required" DESC, date DESC, id DESC').all();
+  const rows = db.prepare(`SELECT * FROM safety_records ORDER BY status = 'Action Required' DESC, date DESC, id DESC`).all();
   res.json(rows);
 });
 
