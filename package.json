@@ -4,7 +4,7 @@
   "description": "A Smart Garments Factory Management System with Automated Problem Detection, Decision Support, and Solution Optimization",
   "main": "server/index.js",
   "engines": {
-    "node": "24.x"
+    "node": ">=20.0.0"
   },
   "scripts": {
     "dev": "concurrently \"npm run server\" \"npm run client\"",
@@ -16,8 +16,10 @@
   },
   "dependencies": {
     "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
     "express": "^5.1.0",
     "lucide-react": "^0.511.0",
+    "pg": "^8.23.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

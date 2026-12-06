@@ -12,9 +12,11 @@
 
 ## Tech Stack
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
-- **Backend:** Node.js, Express 5, built-in `node:sqlite` (`factory.db`)
+- **Backend:** Node.js, Express 5, PostgreSQL (`pg`) connected to Supabase
 
 ## Running Locally
+1. Copy `.env.example` to `.env` and set `DATABASE_URL` to your Supabase/PostgreSQL connection string.
+2. Start the app:
 ```bash
 # Development mode (API on :3001 + Vite UI on :5173)
 npm run dev
@@ -27,6 +29,7 @@ npm start
 ## Deploying to Vercel
 This repository includes `vercel.json` and `api/index.js` configured for Vercel:
 1. Import `abyanmarzan/Garments-Factory-Management-System` in Vercel.
-2. Keep the default Framework Preset (`Vite`) — `vercel.json` runs `npm run build`, serves `dist/`, and routes `/api/*` to the Express serverless function (`api/index.js`) on Node 24.x.
-3. Note: On Vercel serverless containers, SQLite runs in `/tmp/factory.db` (ephemeral across cold starts). For permanent cloud persistence across cold starts, swap `server/db.js` to a managed database (e.g., Turso or Neon Postgres).
+2. Add the `DATABASE_URL` environment variable in Vercel (using your Supabase Transaction Pooler URI).
+3. Keep the default Framework Preset (`Vite`) — `vercel.json` runs `npm run build`, serves `dist/`, and routes `/api/*` to the Express serverless function (`api/index.js`).
+
 

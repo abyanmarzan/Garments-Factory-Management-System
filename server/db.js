@@ -1,24 +1,43 @@
-const path = require('node:path');
-const os = require('node:os');
-const sqlite = require('node:sqlite');
+require('dotenv').config();
+const { Pool } = require('pg');
 
-const DatabaseCtor = sqlite.DatabaseSync || sqlite.Database;
-const isVercel = Boolean(process.env.VERCEL || process.env.NOW_REGION);
-const dbPath = isVercel
-  ? path.join(os.tmpdir(), 'factory.db')
-  : path.join(__dirname, '..', 'factory.db');
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 
-const db = new DatabaseCtor(dbPath);
-
-if (!isVercel) {
-  db.exec('PRAGMA journal_mode = WAL;');
+if (!connectionString) {
+  throw new Error(
+    'DATABASE_URL (or POSTGRES_URL) environment variable is required to connect to Supabase PostgreSQL.'
+  );
 }
-db.exec('PRAGMA foreign_keys = ON;');
 
-function initSchema() {
-  db.exec(`
+const isLocalDb =
+  connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+
+const pool = new Pool({
+  connectionString,
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
+  max: 5,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 10000,
+});
+
+async function query(text, params = []) {
+  return pool.query(text, params);
+}
+
+async function queryAll(text, params = []) {
+  const res = await pool.query(text, params);
+  return res.rows;
+}
+
+async function queryOne(text, params = []) {
+  const res = await pool.query(text, params);
+  return res.rows[0] || null;
+}
+
+async function initSchema() {
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
       role TEXT NOT NULL,
       department TEXT NOT NULL,
@@ -27,7 +46,7 @@ function initSchema() {
 
     -- Module 1: Production & Inventory Management
     CREATE TABLE IF NOT EXISTS production_plans (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       date TEXT NOT NULL,
       line_name TEXT NOT NULL,
       department TEXT NOT NULL,
@@ -39,51 +58,49 @@ function initSchema() {
       supervisor_name TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'In Progress',
       notes TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS suppliers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
       contact_person TEXT NOT NULL,
       material_specialty TEXT NOT NULL,
       lead_time_days INTEGER NOT NULL DEFAULT 7,
-      rating REAL NOT NULL DEFAULT 4.5,
+      rating DOUBLE PRECISION NOT NULL DEFAULT 4.5,
       total_deliveries INTEGER NOT NULL DEFAULT 0,
       on_time_deliveries INTEGER NOT NULL DEFAULT 0,
-      quality_pass_rate REAL NOT NULL DEFAULT 95.0,
+      quality_pass_rate DOUBLE PRECISION NOT NULL DEFAULT 95.0,
       status TEXT NOT NULL DEFAULT 'Active'
     );
 
     CREATE TABLE IF NOT EXISTS materials (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       sku TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       category TEXT NOT NULL,
       unit TEXT NOT NULL,
-      current_stock REAL NOT NULL DEFAULT 0,
-      min_stock_level REAL NOT NULL DEFAULT 100,
-      reorder_qty REAL NOT NULL DEFAULT 500,
-      unit_cost REAL NOT NULL DEFAULT 0,
-      supplier_id INTEGER,
-      last_updated TEXT NOT NULL DEFAULT (datetime('now')),
-      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+      current_stock DOUBLE PRECISION NOT NULL DEFAULT 0,
+      min_stock_level DOUBLE PRECISION NOT NULL DEFAULT 100,
+      reorder_qty DOUBLE PRECISION NOT NULL DEFAULT 500,
+      unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      last_updated TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS stock_movements (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      material_id INTEGER NOT NULL,
+      id SERIAL PRIMARY KEY,
+      material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
       movement_type TEXT NOT NULL CHECK (movement_type IN ('RECEIPT', 'ISSUE')),
-      quantity REAL NOT NULL,
+      quantity DOUBLE PRECISION NOT NULL,
       reference_note TEXT DEFAULT '',
       performed_by TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     -- Module 2: Quality Control & Workforce Management
     CREATE TABLE IF NOT EXISTS quality_inspections (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       date TEXT NOT NULL,
       line_name TEXT NOT NULL,
       department TEXT NOT NULL,
@@ -95,11 +112,11 @@ function initSchema() {
       inspector_name TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'Medium',
       notes TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS workforce_attendance (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       date TEXT NOT NULL,
       employee_id TEXT NOT NULL,
       employee_name TEXT NOT NULL,
@@ -111,12 +128,12 @@ function initSchema() {
       check_in TEXT DEFAULT '',
       check_out TEXT DEFAULT '',
       status TEXT NOT NULL CHECK (status IN ('Present', 'Late', 'Absent')),
-      overtime_hours REAL NOT NULL DEFAULT 0,
+      overtime_hours DOUBLE PRECISION NOT NULL DEFAULT 0,
       notes TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS department_staffing_needs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       department TEXT NOT NULL,
       line_name TEXT NOT NULL,
       shift TEXT NOT NULL DEFAULT 'Day',
@@ -125,7 +142,7 @@ function initSchema() {
 
     -- Module 3: Machine Maintenance & Order Delivery Management
     CREATE TABLE IF NOT EXISTS machines (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       machine_code TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       type TEXT NOT NULL,
@@ -139,21 +156,20 @@ function initSchema() {
     );
 
     CREATE TABLE IF NOT EXISTS maintenance_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      machine_id INTEGER NOT NULL,
+      id SERIAL PRIMARY KEY,
+      machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
       task_title TEXT NOT NULL,
       task_type TEXT NOT NULL CHECK (task_type IN ('Preventive', 'Corrective', 'Emergency')),
       scheduled_date TEXT NOT NULL,
       completed_date TEXT DEFAULT '',
       technician_name TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('Scheduled', 'In Progress', 'Completed')),
-      cost REAL NOT NULL DEFAULT 0,
-      notes TEXT DEFAULT '',
-      FOREIGN KEY (machine_id) REFERENCES machines(id) ON DELETE CASCADE
+      cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+      notes TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS customer_orders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       order_code TEXT NOT NULL UNIQUE,
       customer_name TEXT NOT NULL,
       style_name TEXT NOT NULL,
@@ -164,49 +180,47 @@ function initSchema() {
       deadline_date TEXT NOT NULL,
       dispatch_date TEXT DEFAULT '',
       dispatch_status TEXT NOT NULL CHECK (dispatch_status IN ('In Production', 'Ready to Dispatch', 'Dispatched', 'Delayed')),
-      unit_price REAL NOT NULL DEFAULT 12.0,
+      unit_price DOUBLE PRECISION NOT NULL DEFAULT 12.0,
       notes TEXT DEFAULT ''
     );
 
     -- Module 4: Cost, Supplier & Safety Management
     CREATE TABLE IF NOT EXISTS budgets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       department TEXT NOT NULL,
       category TEXT NOT NULL,
       period_month TEXT NOT NULL,
-      allocated_amount REAL NOT NULL
+      allocated_amount DOUBLE PRECISION NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS expenses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       date TEXT NOT NULL,
       department TEXT NOT NULL,
       category TEXT NOT NULL,
       description TEXT NOT NULL,
-      amount REAL NOT NULL,
+      amount DOUBLE PRECISION NOT NULL,
       approved_by TEXT NOT NULL,
       reference_no TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS purchase_orders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       po_number TEXT NOT NULL UNIQUE,
-      supplier_id INTEGER NOT NULL,
-      material_id INTEGER NOT NULL,
-      quantity REAL NOT NULL,
-      total_cost REAL NOT NULL,
+      supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+      material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+      quantity DOUBLE PRECISION NOT NULL,
+      total_cost DOUBLE PRECISION NOT NULL,
       order_date TEXT NOT NULL,
       expected_date TEXT NOT NULL,
       delivered_date TEXT DEFAULT '',
       delivery_status TEXT NOT NULL CHECK (delivery_status IN ('Ordered', 'Delivered', 'Delayed')),
       quality_status TEXT NOT NULL CHECK (quality_status IN ('Pending', 'Passed', 'Failed')),
-      notes TEXT DEFAULT '',
-      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE,
-      FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+      notes TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS safety_records (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       date TEXT NOT NULL,
       record_type TEXT NOT NULL CHECK (record_type IN ('Checklist', 'Incident')),
       area TEXT NOT NULL,
@@ -221,17 +235,17 @@ function initSchema() {
 
     -- Module 5: Centralized Problem Reporting & Intelligent Decision Support
     CREATE TABLE IF NOT EXISTS thresholds (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       key TEXT NOT NULL UNIQUE,
       label TEXT NOT NULL,
       module TEXT NOT NULL,
-      value REAL NOT NULL,
+      value DOUBLE PRECISION NOT NULL,
       unit TEXT NOT NULL,
       description TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS problems (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       rule_key TEXT DEFAULT '',
       source_module TEXT NOT NULL,
       category TEXT NOT NULL,
@@ -241,40 +255,38 @@ function initSchema() {
       detected_type TEXT NOT NULL CHECK (detected_type IN ('Automated', 'Manual')),
       metric_value TEXT DEFAULT '',
       threshold_value TEXT DEFAULT '',
-      assigned_to_user_id INTEGER,
+      assigned_to_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       status TEXT NOT NULL CHECK (status IN ('Open', 'Investigating', 'In Progress', 'Resolved')),
       recommendation TEXT NOT NULL DEFAULT '',
       recommendation_reason TEXT NOT NULL DEFAULT '',
       priority_score INTEGER NOT NULL DEFAULT 50,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      FOREIGN KEY (assigned_to_user_id) REFERENCES users(id) ON DELETE SET NULL
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS problem_audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      problem_id INTEGER NOT NULL,
+      id SERIAL PRIMARY KEY,
+      problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
       actor_name TEXT NOT NULL,
       action TEXT NOT NULL,
       details TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      FOREIGN KEY (problem_id) REFERENCES problems(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       title TEXT NOT NULL,
       message TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'Medium',
       module TEXT NOT NULL,
       target_role TEXT NOT NULL DEFAULT 'All',
       is_read INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     -- Module 6: What-If Analysis & Performance Benchmarking
     CREATE TABLE IF NOT EXISTS whatif_scenarios (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
       description TEXT DEFAULT '',
       created_by TEXT NOT NULL,
@@ -282,9 +294,9 @@ function initSchema() {
       assumptions_json TEXT NOT NULL,
       baseline_metrics_json TEXT NOT NULL,
       simulated_metrics_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
   `);
 }
 
-module.exports = { db, initSchema };
+module.exports = { pool, query, queryAll, queryOne, initSchema };

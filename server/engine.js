@@ -1,4 +1,4 @@
-const { db } = require('./db');
+const { query, queryAll, queryOne } = require('./db');
 
 function getDaysAgoStr(days) {
   const d = new Date();
@@ -10,10 +10,10 @@ function getTodayStr() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function getThresholdMap() {
-  const rows = db.prepare('SELECT key, value FROM thresholds').all();
+async function getThresholdMap() {
+  const rows = await queryAll('SELECT key, value FROM thresholds');
   const map = {};
-  for (const r of rows) map[r.key] = r.value;
+  for (const r of rows) map[r.key] = Number(r.value);
   return {
     min_productivity_pct: map.min_productivity_pct ?? 85,
     max_defect_rate_pct: map.max_defect_rate_pct ?? 4.5,
@@ -25,13 +25,13 @@ function getThresholdMap() {
   };
 }
 
-function findUserIdByRole(role) {
-  const u = db.prepare('SELECT id FROM users WHERE role = ? LIMIT 1').get(role);
+async function findUserIdByRole(role) {
+  const u = await queryOne('SELECT id FROM users WHERE role = $1 LIMIT 1', [role]);
   return u ? u.id : null;
 }
 
-function detectFactoryProblems(analysisDays = 14) {
-  const thresholds = getThresholdMap();
+async function detectFactoryProblems(analysisDays = 14) {
+  const thresholds = await getThresholdMap();
   const startDate = getDaysAgoStr(analysisDays);
   const today = getTodayStr();
   const currentMonth = today.slice(0, 7);
@@ -39,15 +39,16 @@ function detectFactoryProblems(analysisDays = 14) {
   const detected = [];
 
   // 1. PRODUCTION: Line productivity check
-  const prodByLine = db.prepare(`
-    SELECT line_name, department,
-           SUM(target_qty) as total_target,
-           SUM(actual_qty) as total_actual,
-           SUM(rejected_qty) as total_rejected
-    FROM production_plans
-    WHERE date >= ?
-    GROUP BY line_name, department
-  `).all(startDate);
+  const prodByLine = await queryAll(
+    `SELECT line_name, department,
+            SUM(target_qty)::int as total_target,
+            SUM(actual_qty)::int as total_actual,
+            SUM(rejected_qty)::int as total_rejected
+     FROM production_plans
+     WHERE date >= $1
+     GROUP BY line_name, department`,
+    [startDate]
+  );
 
   for (const row of prodByLine) {
     if (row.total_target <= 0) continue;
@@ -74,12 +75,12 @@ function detectFactoryProblems(analysisDays = 14) {
   }
 
   // 2. INVENTORY: Low stock & reorder alerts
-  const lowMaterials = db.prepare(`
+  const lowMaterials = await queryAll(`
     SELECT m.*, s.name as supplier_name
     FROM materials m
     LEFT JOIN suppliers s ON m.supplier_id = s.id
     WHERE m.current_stock <= m.min_stock_level
-  `).all();
+  `);
 
   for (const mat of lowMaterials) {
     const ratio = mat.min_stock_level > 0 ? (mat.current_stock / mat.min_stock_level) * 100 : 0;
@@ -102,14 +103,15 @@ function detectFactoryProblems(analysisDays = 14) {
   }
 
   // 3. QUALITY CONTROL: High defect rate & recurring defect types
-  const qcByLine = db.prepare(`
-    SELECT line_name, department,
-           SUM(inspected_qty) as total_inspected,
-           SUM(failed_qty) as total_failed
-    FROM quality_inspections
-    WHERE date >= ?
-    GROUP BY line_name, department
-  `).all(startDate);
+  const qcByLine = await queryAll(
+    `SELECT line_name, department,
+            SUM(inspected_qty)::int as total_inspected,
+            SUM(failed_qty)::int as total_failed
+     FROM quality_inspections
+     WHERE date >= $1
+     GROUP BY line_name, department`,
+    [startDate]
+  );
 
   for (const row of qcByLine) {
     if (row.total_inspected <= 0) continue;
@@ -134,13 +136,14 @@ function detectFactoryProblems(analysisDays = 14) {
     }
   }
 
-  const recurringDefects = db.prepare(`
-    SELECT defect_type, line_name, COUNT(*) as occurrences, SUM(failed_qty) as total_failed
-    FROM quality_inspections
-    WHERE date >= ?
-    GROUP BY defect_type, line_name
-    HAVING COUNT(*) >= 2 AND SUM(failed_qty) >= 20
-  `).all(startDate);
+  const recurringDefects = await queryAll(
+    `SELECT defect_type, line_name, COUNT(*)::int as occurrences, SUM(failed_qty)::int as total_failed
+     FROM quality_inspections
+     WHERE date >= $1
+     GROUP BY defect_type, line_name
+     HAVING COUNT(*) >= 2 AND SUM(failed_qty) >= 20`,
+    [startDate]
+  );
 
   for (const rec of recurringDefects) {
     detected.push({
@@ -160,16 +163,17 @@ function detectFactoryProblems(analysisDays = 14) {
   }
 
   // 4. WORKFORCE: Staff shortages & absenteeism
-  const staffing = db.prepare(`
-    SELECT n.department, n.line_name, n.required_headcount,
-           SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END) as active_count,
-           SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END) as absent_count,
-           SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END) as late_count,
-           SUM(a.overtime_hours) as total_ot
-    FROM department_staffing_needs n
-    LEFT JOIN workforce_attendance a ON a.line_name = n.line_name AND a.date = ?
-    GROUP BY n.department, n.line_name, n.required_headcount
-  `).all(today);
+  const staffing = await queryAll(
+    `SELECT n.department, n.line_name, n.required_headcount,
+            SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END)::int as active_count,
+            SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END)::int as absent_count,
+            SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END)::int as late_count,
+            COALESCE(SUM(a.overtime_hours), 0)::float as total_ot
+     FROM department_staffing_needs n
+     LEFT JOIN workforce_attendance a ON a.line_name = n.line_name AND a.date = $1
+     GROUP BY n.department, n.line_name, n.required_headcount`,
+    [today]
+  );
 
   for (const st of staffing) {
     const active = st.active_count || 0;
@@ -196,11 +200,11 @@ function detectFactoryProblems(analysisDays = 14) {
     }
   }
 
-  // 5. MACHINE MAINTENANCE: Breakdowns & overdue preventive maintenance
-  const badMachines = db.prepare(`
-    SELECT * FROM machines
-    WHERE status = 'Breakdown' OR next_maintenance_date < ?
-  `).all(today);
+  // 5. MACHINE MAINTENANCE
+  const badMachines = await queryAll(
+    `SELECT * FROM machines WHERE status = 'Breakdown' OR next_maintenance_date < $1`,
+    [today]
+  );
 
   for (const mc of badMachines) {
     const isBreakdown = mc.status === 'Breakdown';
@@ -228,16 +232,16 @@ function detectFactoryProblems(analysisDays = 14) {
     });
   }
 
-  // 6. ORDER DELIVERY: Delayed or at-risk orders
-  const orders = db.prepare(`
-    SELECT * FROM customer_orders
-    WHERE dispatch_status != 'Dispatched'
-  `).all();
+  // 6. ORDER DELIVERY
+  const orders = await queryAll(`SELECT * FROM customer_orders WHERE dispatch_status != 'Dispatched'`);
 
   for (const ord of orders) {
     const daysLeft = Math.ceil((new Date(ord.deadline_date) - new Date(today)) / 86400000);
     const completionPct = ord.ordered_qty > 0 ? (ord.completed_qty / ord.ordered_qty) * 100 : 0;
-    const isDelayed = ord.dispatch_status === 'Delayed' || daysLeft < 0 || (daysLeft <= thresholds.order_delay_risk_days && completionPct < 90);
+    const isDelayed =
+      ord.dispatch_status === 'Delayed' ||
+      daysLeft < 0 ||
+      (daysLeft <= thresholds.order_delay_risk_days && completionPct < 90);
 
     if (isDelayed) {
       const remaining = ord.ordered_qty - ord.completed_qty;
@@ -259,15 +263,16 @@ function detectFactoryProblems(analysisDays = 14) {
     }
   }
 
-  // 7. COST MANAGEMENT: Budget vs Expense Variance
-  const budgetSummary = db.prepare(`
-    SELECT b.department, b.category, b.allocated_amount,
-           COALESCE(SUM(e.amount), 0) as spent_amount
-    FROM budgets b
-    LEFT JOIN expenses e ON e.department = b.department AND e.category = b.category
-    WHERE b.period_month = ?
-    GROUP BY b.id, b.department, b.category, b.allocated_amount
-  `).all(currentMonth);
+  // 7. COST MANAGEMENT
+  const budgetSummary = await queryAll(
+    `SELECT b.department, b.category, b.allocated_amount::float as allocated_amount,
+            COALESCE(SUM(e.amount), 0)::float as spent_amount
+     FROM budgets b
+     LEFT JOIN expenses e ON e.department = b.department AND e.category = b.category
+     WHERE b.period_month = $1
+     GROUP BY b.id, b.department, b.category, b.allocated_amount`,
+    [currentMonth]
+  );
 
   for (const bg of budgetSummary) {
     if (bg.allocated_amount <= 0) continue;
@@ -292,11 +297,12 @@ function detectFactoryProblems(analysisDays = 14) {
     }
   }
 
-  // 8. SUPPLIER PERFORMANCE: Delayed POs & low on-time suppliers
-  const badSuppliers = db.prepare(`
-    SELECT * FROM suppliers
-    WHERE total_deliveries > 0 AND ((CAST(on_time_deliveries AS REAL) / total_deliveries) * 100) < ?
-  `).all(thresholds.min_supplier_ontime_pct);
+  // 8. SUPPLIER PERFORMANCE
+  const badSuppliers = await queryAll(
+    `SELECT * FROM suppliers
+     WHERE total_deliveries > 0 AND ((CAST(on_time_deliveries AS DOUBLE PRECISION) / total_deliveries) * 100) < $1`,
+    [thresholds.min_supplier_ontime_pct]
+  );
 
   for (const sup of badSuppliers) {
     const onTimePct = (sup.on_time_deliveries / sup.total_deliveries) * 100;
@@ -316,13 +322,13 @@ function detectFactoryProblems(analysisDays = 14) {
     });
   }
 
-  const delayedPOs = db.prepare(`
+  const delayedPOs = await queryAll(`
     SELECT po.*, s.name as supplier_name, m.name as material_name
     FROM purchase_orders po
     JOIN suppliers s ON po.supplier_id = s.id
     JOIN materials m ON po.material_id = m.id
     WHERE po.delivery_status = 'Delayed' OR po.quality_status = 'Failed'
-  `).all();
+  `);
 
   for (const po of delayedPOs) {
     const isQualityFail = po.quality_status === 'Failed';
@@ -344,11 +350,11 @@ function detectFactoryProblems(analysisDays = 14) {
     });
   }
 
-  // 9. SAFETY & COMPLIANCE: Unresolved incidents or low compliance scores
-  const safetyIssues = db.prepare(`
-    SELECT * FROM safety_records
-    WHERE status = 'Action Required' OR compliance_score < ?
-  `).all(thresholds.min_safety_compliance_pct);
+  // 9. SAFETY & COMPLIANCE
+  const safetyIssues = await queryAll(
+    `SELECT * FROM safety_records WHERE status = 'Action Required' OR compliance_score < $1`,
+    [thresholds.min_safety_compliance_pct]
+  );
 
   for (const sf of safetyIssues) {
     detected.push({
@@ -367,67 +373,73 @@ function detectFactoryProblems(analysisDays = 14) {
     });
   }
 
-  // Sync detected problems into `problems` table
-  const findExisting = db.prepare(`SELECT id, status FROM problems WHERE rule_key = ? ORDER BY id DESC LIMIT 1`);
-  const insertProblem = db.prepare(`
-    INSERT INTO problems (
-      rule_key, source_module, category, title, description, severity,
-      detected_type, metric_value, threshold_value, assigned_to_user_id,
-      status, recommendation, recommendation_reason, priority_score
-    ) VALUES (?, ?, ?, ?, ?, ?, 'Automated', ?, ?, ?, 'Open', ?, ?, ?)
-  `);
-  const updateProblem = db.prepare(`
-    UPDATE problems
-    SET title = ?, description = ?, severity = ?, metric_value = ?, threshold_value = ?,
-        recommendation = ?, recommendation_reason = ?, priority_score = ?, updated_at = datetime('now')
-    WHERE id = ?
-  `);
-  const insertAudit = db.prepare(`INSERT INTO problem_audit_logs (problem_id, actor_name, action, details) VALUES (?, ?, ?, ?)`);
-  const insertNotif = db.prepare(`INSERT INTO notifications (title, message, severity, module, target_role) VALUES (?, ?, ?, ?, ?)`);
-
   let newlyCreated = 0;
   let updatedCount = 0;
 
   for (const item of detected) {
-    const existing = findExisting.get(item.rule_key);
-    const assignedId = findUserIdByRole(item.default_role);
+    const existing = await queryOne(
+      'SELECT id, status FROM problems WHERE rule_key = $1 ORDER BY id DESC LIMIT 1',
+      [item.rule_key]
+    );
+    const assignedId = await findUserIdByRole(item.default_role);
 
     if (existing && existing.status !== 'Resolved') {
-      updateProblem.run(
-        item.title,
-        item.description,
-        item.severity,
-        item.metric_value,
-        item.threshold_value,
-        item.recommendation,
-        item.recommendation_reason,
-        item.priority_score,
-        existing.id
+      await query(
+        `UPDATE problems
+         SET title = $1, description = $2, severity = $3, metric_value = $4, threshold_value = $5,
+             recommendation = $6, recommendation_reason = $7, priority_score = $8,
+             updated_at = to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
+         WHERE id = $9`,
+        [
+          item.title,
+          item.description,
+          item.severity,
+          item.metric_value,
+          item.threshold_value,
+          item.recommendation,
+          item.recommendation_reason,
+          item.priority_score,
+          existing.id,
+        ]
       );
       updatedCount++;
     } else if (!existing) {
-      const info = insertProblem.run(
-        item.rule_key,
-        item.source_module,
-        item.category,
-        item.title,
-        item.description,
-        item.severity,
-        item.metric_value,
-        item.threshold_value,
-        assignedId,
-        item.recommendation,
-        item.recommendation_reason,
-        item.priority_score
+      const inserted = await query(
+        `INSERT INTO problems (
+           rule_key, source_module, category, title, description, severity,
+           detected_type, metric_value, threshold_value, assigned_to_user_id,
+           status, recommendation, recommendation_reason, priority_score
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'Automated', $7, $8, $9, 'Open', $10, $11, $12)
+         RETURNING id`,
+        [
+          item.rule_key,
+          item.source_module,
+          item.category,
+          item.title,
+          item.description,
+          item.severity,
+          item.metric_value,
+          item.threshold_value,
+          assignedId,
+          item.recommendation,
+          item.recommendation_reason,
+          item.priority_score,
+        ]
       );
-      const newId = Number(info.lastInsertRowid);
-      insertAudit.run(
-        newId,
-        'Automated Detection Engine',
-        'Problem Detected',
-        `Auto-classified [${item.severity}] under ${item.source_module} and assigned to ${item.default_role}.`
+      const newId = inserted.rows[0].id;
+      await query(
+        'INSERT INTO problem_audit_logs (problem_id, actor_name, action, details) VALUES ($1, $2, $3, $4)',
+        [
+          newId,
+          'Automated Detection Engine',
+          'Problem Detected',
+          `Auto-classified [${item.severity}] under ${item.source_module} and assigned to ${item.default_role}.`,
+        ]
       );
-      insertNotif.run(item.title, item.recommendation, item.severity, item.source_module, item.default_role);
+      await query(
+        'INSERT INTO notifications (title, message, severity, module, target_role) VALUES ($1, $2, $3, $4, $5)',
+        [item.title, item.recommendation, item.severity, item.source_module, item.default_role]
+      );
       newlyCreated++;
     }
   }
