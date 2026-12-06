@@ -23,3 +23,10 @@ npm run dev
 npm run build
 npm start
 ```
+
+## Deploying to Vercel
+This repository includes `vercel.json` and `api/index.js` configured for Vercel:
+1. Import `abyanmarzan/Garments-Factory-Management-System` in Vercel.
+2. Keep the default Framework Preset (`Vite`) — `vercel.json` runs `npm run build`, serves `dist/`, and routes `/api/*` to the Express serverless function (`api/index.js`) on Node 24.x.
+3. Note: On Vercel serverless containers, SQLite runs in `/tmp/factory.db` (ephemeral across cold starts). For permanent cloud persistence across cold starts, swap `server/db.js` to a managed database (e.g., Turso or Neon Postgres).
+

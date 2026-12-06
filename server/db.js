@@ -1,10 +1,18 @@
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const os = require('node:os');
+const sqlite = require('node:sqlite');
 
-const dbPath = path.join(__dirname, '..', 'factory.db');
-const db = new DatabaseSync(dbPath);
+const DatabaseCtor = sqlite.DatabaseSync || sqlite.Database;
+const isVercel = Boolean(process.env.VERCEL || process.env.NOW_REGION);
+const dbPath = isVercel
+  ? path.join(os.tmpdir(), 'factory.db')
+  : path.join(__dirname, '..', 'factory.db');
 
-db.exec('PRAGMA journal_mode = WAL;');
+const db = new DatabaseCtor(dbPath);
+
+if (!isVercel) {
+  db.exec('PRAGMA journal_mode = WAL;');
+}
 db.exec('PRAGMA foreign_keys = ON;');
 
 function initSchema() {

@@ -7,19 +7,29 @@ const { seedDatabase } = require('./seed');
 const { detectFactoryProblems } = require('./engine');
 const { getBaselineMetrics, runWhatIfSimulation, getBenchmarks } = require('./simulator');
 
-initSchema();
-seedDatabase();
-// Run initial automated problem scan on startup if no problems exist yet
-const problemCount = db.prepare('SELECT COUNT(*) as c FROM problems').get().c;
-if (problemCount === 0) {
-  detectFactoryProblems(14);
+let initialized = false;
+function ensureInitialized() {
+  if (initialized) return;
+  initSchema();
+  seedDatabase();
+  const problemCount = db.prepare('SELECT COUNT(*) as c FROM problems').get().c;
+  if (problemCount === 0) {
+    detectFactoryProblems(14);
+  }
+  initialized = true;
 }
+
+ensureInitialized();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.use(cors());
 app.use(express.json());
+app.use((req, res, next) => {
+  ensureInitialized();
+  next();
+});
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -854,15 +864,19 @@ app.get('/api/benchmarks', (req, res) => {
   res.json(getBenchmarks(periodDays));
 });
 
-// Serve built frontend in production if dist exists
-const distPath = path.join(__dirname, '..', 'dist');
-if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
-  app.get('/{*splat}', (req, res) => {
-    res.sendFile(path.join(distPath, 'index.html'));
+// Serve built frontend locally in production if dist exists
+if (!process.env.VERCEL && require.main === module) {
+  const distPath = path.join(__dirname, '..', 'dist');
+  if (fs.existsSync(distPath)) {
+    app.use(express.static(distPath));
+    app.get('/{*splat}', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, () => {
+    console.log(`Smart Garments Factory API listening on http://localhost:${PORT}`);
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`Smart Garments Factory API listening on http://localhost:${PORT}`);
-});
+module.exports = app;
