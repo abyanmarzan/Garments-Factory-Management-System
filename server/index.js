@@ -252,6 +252,16 @@ app.patch(
   })
 );
 
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
+  })
+);
+
 app.get(
   '/api/inventory/materials',
   asyncHandler(async (req, res) => {
@@ -287,6 +297,32 @@ app.post(
     );
     await detectFactoryProblems(14);
     res.status(201).json(r.rows[0]);
+  })
+);
+
+app.patch(
+  '/api/inventory/materials/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await queryOne('SELECT * FROM materials WHERE id = $1', [id]);
+    if (!existing) return res.status(404).json({ error: 'Material not found' });
+
+    const { min_stock_level, reorder_qty, unit_cost } = req.body;
+    const r = await query(
+      `UPDATE materials
+       SET min_stock_level = $1, reorder_qty = $2, unit_cost = $3,
+           last_updated = to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
+       WHERE id = $4
+       RETURNING *`,
+      [
+        min_stock_level !== undefined ? Number(min_stock_level) : existing.min_stock_level,
+        reorder_qty !== undefined ? Number(reorder_qty) : existing.reorder_qty,
+        unit_cost !== undefined ? Number(unit_cost) : existing.unit_cost,
+        id,
+      ]
+    );
+    await detectFactoryProblems(14);
+    res.json(r.rows[0]);
   })
 );
 
@@ -380,6 +416,29 @@ app.post(
   })
 );
 
+app.patch(
+  '/api/quality/inspections/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await queryOne('SELECT * FROM quality_inspections WHERE id = $1', [id]);
+    if (!existing) return res.status(404).json({ error: 'Inspection not found' });
+
+    const { inspected_qty, failed_qty, severity, notes } = req.body;
+    const insp = inspected_qty !== undefined ? Number(inspected_qty) : existing.inspected_qty;
+    const fail = failed_qty !== undefined ? Number(failed_qty) : existing.failed_qty;
+    const pass = Math.max(0, insp - fail);
+    const r = await query(
+      `UPDATE quality_inspections
+       SET inspected_qty = $1, passed_qty = $2, failed_qty = $3, severity = $4, notes = $5
+       WHERE id = $6
+       RETURNING *`,
+      [insp, pass, fail, severity || existing.severity, notes !== undefined ? notes : existing.notes, id]
+    );
+    await detectFactoryProblems(14);
+    res.json(r.rows[0]);
+  })
+);
+
 app.get(
   '/api/workforce/attendance',
   asyncHandler(async (req, res) => {
@@ -412,6 +471,33 @@ app.post(
     );
     await detectFactoryProblems(14);
     res.status(201).json(r.rows[0]);
+  })
+);
+
+app.patch(
+  '/api/workforce/attendance/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await queryOne('SELECT * FROM workforce_attendance WHERE id = $1', [id]);
+    if (!existing) return res.status(404).json({ error: 'Attendance record not found' });
+
+    const { status, check_in, check_out, overtime_hours, notes } = req.body;
+    const r = await query(
+      `UPDATE workforce_attendance
+       SET status = $1, check_in = $2, check_out = $3, overtime_hours = $4, notes = $5
+       WHERE id = $6
+       RETURNING *`,
+      [
+        status || existing.status,
+        check_in !== undefined ? check_in : existing.check_in,
+        check_out !== undefined ? check_out : existing.check_out,
+        overtime_hours !== undefined ? Number(overtime_hours) : existing.overtime_hours,
+        notes !== undefined ? notes : existing.notes,
+        id,
+      ]
+    );
+    await detectFactoryProblems(14);
+    res.json(r.rows[0]);
   })
 );
 
@@ -509,6 +595,16 @@ app.patch(
   })
 );
 
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
+  })
+);
+
 app.get(
   '/api/maintenance/logs',
   asyncHandler(async (req, res) => {
@@ -584,6 +680,16 @@ app.patch(
   })
 );
 
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
+  })
+);
+
 app.get(
   '/api/orders',
   asyncHandler(async (req, res) => {
@@ -645,6 +751,16 @@ app.patch(
   })
 );
 
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
+  })
+);
+
 // ==========================================
 // MODULE 4: Cost, Supplier & Safety Management
 // ==========================================
@@ -693,6 +809,23 @@ app.post(
     );
     await detectFactoryProblems(14);
     res.status(201).json(r.rows[0]);
+  })
+);
+
+app.patch(
+  '/api/cost/budgets/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await queryOne('SELECT * FROM budgets WHERE id = $1', [id]);
+    if (!existing) return res.status(404).json({ error: 'Budget not found' });
+
+    const { allocated_amount } = req.body;
+    const r = await query('UPDATE budgets SET allocated_amount = $1 WHERE id = $2 RETURNING *', [
+      Number(allocated_amount),
+      id,
+    ]);
+    await detectFactoryProblems(14);
+    res.json(r.rows[0]);
   })
 );
 
@@ -786,6 +919,16 @@ app.patch(
   })
 );
 
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
+  })
+);
+
 app.get(
   '/api/safety',
   asyncHandler(async (req, res) => {
@@ -836,6 +979,16 @@ app.patch(
     );
     await detectFactoryProblems(14);
     res.json(r.rows[0]);
+  })
+);
+
+app.delete(
+  '/api/production/plans/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    await query('DELETE FROM production_plans WHERE id = $1', [id]);
+    await detectFactoryProblems(14);
+    res.json({ ok: true });
   })
 );
 

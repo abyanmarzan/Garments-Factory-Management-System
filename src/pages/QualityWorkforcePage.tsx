@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, Plus, ShieldCheck, Users } from 'lucide-react';
-import { fetchJson, postJson } from '../api';
+import { AlertCircle, Clock, Plus, ShieldCheck, Users } from 'lucide-react';
+import { fetchJson, patchJson, postJson } from '../api';
 import { Badge, ModuleHeader, StatCard, severityTone, statusTone } from '../components/SharedUI';
 import { AttendanceRecord, QualityInspection, WorkforceLineSummary } from '../types';
 
@@ -19,6 +19,9 @@ export function QualityWorkforcePage({
   }>({ lineSummary: [], defectSummary: [] });
   const [tab, setTab] = useState<'quality' | 'workforce' | 'attendance'>('quality');
 
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [showQCForm, setShowQCForm] = useState(false);
   const [qcForm, setQcForm] = useState({
     line_name: 'Line A',
@@ -33,7 +36,7 @@ export function QualityWorkforcePage({
 
   const [showAttForm, setShowAttForm] = useState(false);
   const [attForm, setAttForm] = useState({
-    employee_id: 'EMP-199',
+    employee_id: `EMP-${Math.floor(600 + Math.random() * 300)}`,
     employee_name: '',
     department: 'Sewing',
     line_name: 'Line A',
@@ -60,7 +63,7 @@ export function QualityWorkforcePage({
   };
 
   useEffect(() => {
-    loadAll();
+    loadAll().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load data.'));
   }, []);
 
   const totalInspected = inspections.reduce((a, b) => a + b.inspected_qty, 0);
@@ -73,23 +76,69 @@ export function QualityWorkforcePage({
 
   const handleAddQC = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/quality/inspections', {
-      ...qcForm,
-      passed_qty: Math.max(0, qcForm.inspected_qty - qcForm.failed_qty),
-      inspector_name: activeUser,
-    });
-    setShowQCForm(false);
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/quality/inspections', {
+        ...qcForm,
+        passed_qty: Math.max(0, qcForm.inspected_qty - qcForm.failed_qty),
+        inspector_name: activeUser,
+      });
+      setShowQCForm(false);
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save QC inspection.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateQCSeverity = async (q: QualityInspection, severity: string) => {
+    setErrorMsg(null);
+    try {
+      await patchJson(`/quality/inspections/${q.id}`, { severity });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update inspection.');
+    }
   };
 
   const handleAddAtt = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/workforce/attendance', attForm);
-    setShowAttForm(false);
-    setAttForm((prev) => ({ ...prev, employee_name: '', notes: '' }));
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/workforce/attendance', attForm);
+      setShowAttForm(false);
+      setAttForm((prev) => ({
+        ...prev,
+        employee_id: `EMP-${Math.floor(600 + Math.random() * 300)}`,
+        employee_name: '',
+        notes: '',
+      }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to record attendance.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateAtt = async (
+    a: AttendanceRecord,
+    updates: { status?: AttendanceRecord['status']; overtime_hours?: number }
+  ) => {
+    setErrorMsg(null);
+    try {
+      await patchJson(`/workforce/attendance/${a.id}`, updates);
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update attendance.');
+    }
   };
 
   return (
@@ -116,6 +165,15 @@ export function QualityWorkforcePage({
           </>
         }
       />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -153,7 +211,7 @@ export function QualityWorkforcePage({
       {showQCForm && (
         <form onSubmit={handleAddQC} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
           <h3 className="text-sm font-bold text-slate-900">Record Quality Control Inspection</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-7 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Line</label>
               <select
@@ -168,8 +226,22 @@ export function QualityWorkforcePage({
               </select>
             </div>
             <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Department</label>
+              <select
+                value={qcForm.department}
+                onChange={(e) => setQcForm({ ...qcForm, department: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              >
+                <option>Sewing</option>
+                <option>Cutting</option>
+                <option>Finishing</option>
+                <option>Packing</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Style Code</label>
               <input
+                required
                 value={qcForm.style_code}
                 onChange={(e) => setQcForm({ ...qcForm, style_code: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -195,6 +267,7 @@ export function QualityWorkforcePage({
               <input
                 type="number"
                 required
+                min={1}
                 value={qcForm.inspected_qty}
                 onChange={(e) => setQcForm({ ...qcForm, inspected_qty: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -205,6 +278,7 @@ export function QualityWorkforcePage({
               <input
                 type="number"
                 required
+                min={0}
                 value={qcForm.failed_qty}
                 onChange={(e) => setQcForm({ ...qcForm, failed_qty: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -231,9 +305,22 @@ export function QualityWorkforcePage({
               onChange={(e) => setQcForm({ ...qcForm, notes: e.target.value })}
               className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
             />
-            <button type="submit" className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer">
-              Submit Inspection
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQCForm(false)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-slate-900 hover:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+              >
+                {saving ? 'Submitting...' : 'Submit Inspection'}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -242,7 +329,7 @@ export function QualityWorkforcePage({
       {showAttForm && (
         <form onSubmit={handleAddAtt} className="rounded-xl border border-indigo-200 bg-white p-5 shadow-xs space-y-4">
           <h3 className="text-sm font-bold text-slate-900">Record Workforce Check-In / Out</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-7 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Emp ID</label>
               <input
@@ -261,6 +348,19 @@ export function QualityWorkforcePage({
                 onChange={(e) => setAttForm({ ...attForm, employee_name: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Department</label>
+              <select
+                value={attForm.department}
+                onChange={(e) => setAttForm({ ...attForm, department: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              >
+                <option>Sewing</option>
+                <option>Cutting</option>
+                <option>Finishing</option>
+                <option>Packing</option>
+              </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Line</label>
@@ -301,6 +401,7 @@ export function QualityWorkforcePage({
               <input
                 type="number"
                 step="0.5"
+                min={0}
                 value={attForm.overtime_hours}
                 onChange={(e) => setAttForm({ ...attForm, overtime_hours: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -308,8 +409,19 @@ export function QualityWorkforcePage({
             </div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer">
-              Save Attendance
+            <button
+              type="button"
+              onClick={() => setShowAttForm(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-indigo-600 hover:bg-indigo-700 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Attendance'}
             </button>
           </div>
         </form>
@@ -366,7 +478,16 @@ export function QualityWorkforcePage({
                         {rate.toFixed(1)}%
                       </td>
                       <td className="py-3 px-4">
-                        <Badge label={q.severity} tone={severityTone(q.severity)} />
+                        <select
+                          value={q.severity}
+                          onChange={(e) => handleUpdateQCSeverity(q, e.target.value)}
+                          className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <option>Low</option>
+                          <option>Medium</option>
+                          <option>High</option>
+                          <option>Critical</option>
+                        </select>
                       </td>
                     </tr>
                   );
@@ -458,7 +579,7 @@ export function QualityWorkforcePage({
                 <th className="py-3 px-4">Check-In / Out</th>
                 <th className="py-3 px-4 text-right">Overtime</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Notes</th>
+                <th className="py-3 px-4 text-right">Update</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -472,9 +593,24 @@ export function QualityWorkforcePage({
                   </td>
                   <td className="py-3 px-4 text-right font-mono">{a.overtime_hours}h</td>
                   <td className="py-3 px-4">
-                    <Badge label={a.status} tone={statusTone(a.status)} />
+                    <select
+                      value={a.status}
+                      onChange={(e) => handleUpdateAtt(a, { status: e.target.value as AttendanceRecord['status'] })}
+                      className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <option value="Present">Present</option>
+                      <option value="Late">Late</option>
+                      <option value="Absent">Absent</option>
+                    </select>
                   </td>
-                  <td className="py-3 px-4 text-slate-500">{a.notes || '—'}</td>
+                  <td className="py-3 px-4 text-right">
+                    <button
+                      onClick={() => handleUpdateAtt(a, { overtime_hours: a.overtime_hours + 1 })}
+                      className="rounded border border-slate-200 hover:bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer"
+                    >
+                      +1h OT
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

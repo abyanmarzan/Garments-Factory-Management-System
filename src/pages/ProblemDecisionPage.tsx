@@ -28,6 +28,9 @@ export function ProblemDecisionPage({
   const [selectedProblem, setSelectedProblem] = useState<FactoryProblem | null>(null);
   const [analysisDays, setAnalysisDays] = useState(14);
   const [scanning, setScanning] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [thresholdDrafts, setThresholdDrafts] = useState<Record<number, number>>({});
 
   const [filterSeverity, setFilterSeverity] = useState<string>('All');
   const [filterStatus, setFilterStatus] = useState<string>('Active');
@@ -54,6 +57,7 @@ export function ProblemDecisionPage({
     ]);
     setProblems(probs);
     setThresholds(thresh);
+    setThresholdDrafts(Object.fromEntries(thresh.map((t) => [t.id, t.value])));
     if (selectedProblem) {
       const updated = probs.find((p) => p.id === selectedProblem.id);
       if (updated) setSelectedProblem(updated);
@@ -63,15 +67,24 @@ export function ProblemDecisionPage({
   };
 
   useEffect(() => {
-    loadAll();
+    loadAll().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load problems.'));
   }, []);
+
+  useEffect(() => {
+    if (users.length > 0 && !reportForm.assigned_to_user_id) {
+      setReportForm((prev) => ({ ...prev, assigned_to_user_id: users[0].id }));
+    }
+  }, [users]);
 
   const handleRunScan = async () => {
     setScanning(true);
+    setErrorMsg(null);
     try {
       await postJson('/problems/scan', { analysisDays });
       await loadAll();
       onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Automated scan failed.');
     } finally {
       setScanning(false);
     }
@@ -79,33 +92,57 @@ export function ProblemDecisionPage({
 
   const handleManualReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/problems', {
-      ...reportForm,
-      reported_by: activeUser,
-    });
-    setShowReportForm(false);
-    setReportForm((prev) => ({ ...prev, title: '', description: '' }));
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/problems', {
+        ...reportForm,
+        reported_by: activeUser,
+      });
+      setShowReportForm(false);
+      setReportForm((prev) => ({ ...prev, title: '', description: '' }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to report problem.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleUpdateProblem = async (
     id: number,
     updates: { status?: FactoryProblem['status']; assigned_to_user_id?: number | null; note?: string }
   ) => {
-    await patchJson(`/problems/${id}`, {
-      ...updates,
-      actor_name: activeUser,
-    });
-    setActionNote('');
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await patchJson(`/problems/${id}`, {
+        ...updates,
+        actor_name: activeUser,
+      });
+      setActionNote('');
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update problem.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleThresholdUpdate = async (t: Threshold, newVal: number) => {
-    await patchJson(`/thresholds/${t.id}`, { value: newVal });
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await patchJson(`/thresholds/${t.id}`, { value: newVal });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update threshold.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const filtered = problems.filter((p) => {
@@ -163,6 +200,15 @@ export function ProblemDecisionPage({
           </>
         }
       />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -222,14 +268,21 @@ export function ProblemDecisionPage({
                     <input
                       type="number"
                       step="0.5"
-                      defaultValue={t.value}
-                      onBlur={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isNaN(val) && val !== t.value) handleThresholdUpdate(t, val);
-                      }}
+                      value={thresholdDrafts[t.id] ?? t.value}
+                      onChange={(e) =>
+                        setThresholdDrafts((prev) => ({ ...prev, [t.id]: Number(e.target.value) }))
+                      }
                       className="w-16 rounded border border-slate-300 bg-white px-2 py-0.5 text-right font-mono text-xs font-bold"
                     />
                     <span className="text-[11px] text-slate-500">{t.unit}</span>
+                    <button
+                      type="button"
+                      disabled={saving || (thresholdDrafts[t.id] ?? t.value) === t.value}
+                      onClick={() => handleThresholdUpdate(t, thresholdDrafts[t.id] ?? t.value)}
+                      className="ml-1 rounded bg-slate-900 hover:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-white cursor-pointer disabled:opacity-40"
+                    >
+                      Save
+                    </button>
                   </div>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">{t.description}</p>
@@ -318,8 +371,12 @@ export function ProblemDecisionPage({
             >
               Cancel
             </button>
-            <button type="submit" className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer">
-              Submit & Generate Recommendation
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-slate-900 hover:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Submitting...' : 'Submit & Generate Recommendation'}
             </button>
           </div>
         </form>
@@ -518,12 +575,13 @@ export function ProblemDecisionPage({
                     className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
                   <button
+                    disabled={saving || !actionNote.trim()}
                     onClick={() =>
                       actionNote.trim() && handleUpdateProblem(selectedProblem.id, { note: actionNote.trim() })
                     }
-                    className="rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                    className="rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                   >
-                    Log Note
+                    {saving ? 'Saving...' : 'Log Note'}
                   </button>
                 </div>
               </div>

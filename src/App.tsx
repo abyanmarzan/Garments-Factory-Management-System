@@ -83,14 +83,20 @@ export function App() {
       );
       setRefreshKey((k) => k + 1);
       setTimeout(() => setScanBanner(null), 5000);
+    } catch (err) {
+      setScanBanner(err instanceof Error ? `Scan failed: ${err.message}` : 'Scan failed');
     } finally {
       setScanning(false);
     }
   };
 
   const handleMarkAllRead = async () => {
-    await postJson('/notifications/mark-read', {});
-    await loadMeta();
+    try {
+      await postJson('/notifications/mark-read', {});
+      await loadMeta();
+    } catch (err) {
+      setScanBanner(err instanceof Error ? err.message : 'Failed to mark notifications read');
+    }
   };
 
   const navItems: { key: NavKey; label: string; sub: string; icon: React.ReactNode }[] = [

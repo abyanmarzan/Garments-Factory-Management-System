@@ -16,6 +16,9 @@ export function MaintenanceOrdersPage({
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [tab, setTab] = useState<'machines' | 'schedule' | 'orders'>('machines');
 
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [showMaintForm, setShowMaintForm] = useState(false);
   const [maintForm, setMaintForm] = useState({
     machine_id: 1,
@@ -28,7 +31,7 @@ export function MaintenanceOrdersPage({
 
   const [showOrderForm, setShowOrderForm] = useState(false);
   const [orderForm, setOrderForm] = useState({
-    order_code: `ORD-${Math.floor(2052 + Math.random() * 900)}`,
+    order_code: `ORD-${Math.floor(2052 + Math.random() * 7000)}`,
     customer_name: '',
     style_name: '',
     line_name: 'Line B',
@@ -53,7 +56,7 @@ export function MaintenanceOrdersPage({
   };
 
   useEffect(() => {
-    loadAll();
+    loadAll().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load data.'));
   }, []);
 
   const operationalCount = machines.filter((m) => m.status === 'Operational').length;
@@ -61,62 +64,103 @@ export function MaintenanceOrdersPage({
   const delayedOrders = orders.filter((o) => o.dispatch_status === 'Delayed').length;
 
   const handleUpdateMachineStatus = async (machine: Machine, status: Machine['status']) => {
-    await patchJson(`/machines/${machine.id}`, {
-      status,
-      health_score: status === 'Operational' ? 92 : status === 'Maintenance' ? 70 : 40,
-      fault_notes: status === 'Operational' ? '' : machine.fault_notes || 'Logged via Maintenance Console',
-    });
-    await loadAll();
-    onDataChanged();
+    setErrorMsg(null);
+    try {
+      await patchJson(`/machines/${machine.id}`, {
+        status,
+        health_score: status === 'Operational' ? 92 : status === 'Maintenance' ? 70 : 40,
+        fault_notes: status === 'Operational' ? '' : machine.fault_notes || 'Logged via Maintenance Console',
+      });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update machine status.');
+    }
   };
 
   const handleScheduleMaint = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/maintenance/logs', {
-      ...maintForm,
-      technician_name: activeUser,
-      status: 'Scheduled',
-    });
-    setShowMaintForm(false);
-    setMaintForm((prev) => ({ ...prev, task_title: '', notes: '' }));
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/maintenance/logs', {
+        ...maintForm,
+        technician_name: activeUser,
+        status: 'Scheduled',
+      });
+      setShowMaintForm(false);
+      setMaintForm((prev) => ({ ...prev, task_title: '', notes: '' }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to schedule maintenance.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleCompleteTask = async (logId: number) => {
-    await patchJson(`/maintenance/logs/${logId}`, { status: 'Completed' });
-    await loadAll();
-    onDataChanged();
+  const handleUpdateTaskStatus = async (logId: number, status: MaintenanceLog['status']) => {
+    setErrorMsg(null);
+    try {
+      await patchJson(`/maintenance/logs/${logId}`, { status });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update task.');
+    }
   };
 
   const handleAddOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/orders', orderForm);
-    setShowOrderForm(false);
-    setOrderForm((prev) => ({ ...prev, customer_name: '', style_name: '' }));
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/orders', orderForm);
+      setShowOrderForm(false);
+      setOrderForm((prev) => ({
+        ...prev,
+        order_code: `ORD-${Math.floor(2052 + Math.random() * 7000)}`,
+        customer_name: '',
+        style_name: '',
+      }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create order.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleAdvanceOrder = async (order: CustomerOrder) => {
-    const nextCompleted = Math.min(order.ordered_qty, order.completed_qty + 500);
-    const nextStatus = nextCompleted >= order.ordered_qty ? 'Ready to Dispatch' : 'In Production';
-    await patchJson(`/orders/${order.id}`, {
-      completed_qty: nextCompleted,
-      dispatch_status: nextStatus,
-    });
-    await loadAll();
-    onDataChanged();
+    setErrorMsg(null);
+    try {
+      const nextCompleted = Math.min(order.ordered_qty, order.completed_qty + 500);
+      const nextStatus = nextCompleted >= order.ordered_qty ? 'Ready to Dispatch' : 'In Production';
+      await patchJson(`/orders/${order.id}`, {
+        completed_qty: nextCompleted,
+        dispatch_status: nextStatus,
+      });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update order progress.');
+    }
   };
 
   const handleDispatchOrder = async (order: CustomerOrder) => {
-    await patchJson(`/orders/${order.id}`, {
-      completed_qty: order.ordered_qty,
-      dispatch_status: 'Dispatched',
-      dispatch_date: new Date().toISOString().slice(0, 10),
-    });
-    await loadAll();
-    onDataChanged();
+    setErrorMsg(null);
+    try {
+      await patchJson(`/orders/${order.id}`, {
+        completed_qty: order.ordered_qty,
+        dispatch_status: 'Dispatched',
+        dispatch_date: new Date().toISOString().slice(0, 10),
+      });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to dispatch order.');
+    }
   };
 
   return (
@@ -143,6 +187,15 @@ export function MaintenanceOrdersPage({
           </>
         }
       />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {(breakdownCount > 0 || delayedOrders > 0) && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex items-start gap-3">
@@ -239,8 +292,19 @@ export function MaintenanceOrdersPage({
             </div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="submit" className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer">
-              Save Task
+            <button
+              type="button"
+              onClick={() => setShowMaintForm(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-slate-900 hover:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Task'}
             </button>
           </div>
         </form>
@@ -298,6 +362,7 @@ export function MaintenanceOrdersPage({
               <input
                 type="number"
                 required
+                min={1}
                 value={orderForm.ordered_qty}
                 onChange={(e) => setOrderForm({ ...orderForm, ordered_qty: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -314,9 +379,20 @@ export function MaintenanceOrdersPage({
               />
             </div>
           </div>
-          <div className="flex justify-end">
-            <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer">
-              Create Order
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowOrderForm(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-indigo-600 hover:bg-indigo-700 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Creating...' : 'Create Order'}
             </button>
           </div>
         </form>
@@ -375,7 +451,7 @@ export function MaintenanceOrdersPage({
                     <Badge label={m.status} tone={statusTone(m.status)} />
                   </td>
                   <td className="py-3 px-4 text-slate-500 max-w-xs">{m.fault_notes || 'Nominal'}</td>
-                  <td className="py-3 px-4 text-right space-x-1">
+                  <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
                     {m.status !== 'Operational' && (
                       <button
                         onClick={() => handleUpdateMachineStatus(m, 'Operational')}
@@ -385,12 +461,20 @@ export function MaintenanceOrdersPage({
                       </button>
                     )}
                     {m.status === 'Operational' && (
-                      <button
-                        onClick={() => handleUpdateMachineStatus(m, 'Breakdown')}
-                        className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 cursor-pointer"
-                      >
-                        Flag Fault
-                      </button>
+                      <>
+                        <button
+                          onClick={() => handleUpdateMachineStatus(m, 'Maintenance')}
+                          className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 cursor-pointer"
+                        >
+                          Maintenance
+                        </button>
+                        <button
+                          onClick={() => handleUpdateMachineStatus(m, 'Breakdown')}
+                          className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 cursor-pointer"
+                        >
+                          Flag Fault
+                        </button>
+                      </>
                     )}
                   </td>
                 </tr>
@@ -432,10 +516,18 @@ export function MaintenanceOrdersPage({
                   <td className="py-3 px-4">
                     <Badge label={l.status} tone={statusTone(l.status)} />
                   </td>
-                  <td className="py-3 px-4 text-right">
+                  <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                    {l.status === 'Scheduled' && (
+                      <button
+                        onClick={() => handleUpdateTaskStatus(l.id, 'In Progress')}
+                        className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 cursor-pointer"
+                      >
+                        Start
+                      </button>
+                    )}
                     {l.status !== 'Completed' && (
                       <button
-                        onClick={() => handleCompleteTask(l.id)}
+                        onClick={() => handleUpdateTaskStatus(l.id, 'Completed')}
                         className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3 h-3" /> Complete
@@ -491,7 +583,7 @@ export function MaintenanceOrdersPage({
                     <td className="py-3 px-4">
                       <Badge label={o.dispatch_status} tone={statusTone(o.dispatch_status)} />
                     </td>
-                    <td className="py-3 px-4 text-right space-x-1">
+                    <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
                       {o.dispatch_status !== 'Dispatched' && (
                         <>
                           <button

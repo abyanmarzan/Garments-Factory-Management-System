@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowDownUp, Boxes, Factory, Plus, RefreshCw } from 'lucide-react';
-import { fetchJson, patchJson, postJson } from '../api';
+import { AlertTriangle, ArrowDownUp, Boxes, Factory, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { deleteJson, fetchJson, patchJson, postJson } from '../api';
 import { Badge, ModuleHeader, StatCard, statusTone } from '../components/SharedUI';
-import { Material, ProductionPlan, StockMovement } from '../types';
+import { Material, ProductionPlan, StockMovement, Supplier } from '../types';
 
 export function ProductionInventoryPage({
   activeUser,
@@ -14,9 +14,14 @@ export function ProductionInventoryPage({
   const [plans, setPlans] = useState<ProductionPlan[]>([]);
   const [materials, setMaterials] = useState<Material[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [tab, setTab] = useState<'production' | 'inventory' | 'movements'>('production');
 
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [showPlanForm, setShowPlanForm] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<number | null>(null);
   const [planForm, setPlanForm] = useState({
     line_name: 'Line A',
     department: 'Sewing',
@@ -29,8 +34,6 @@ export function ProductionInventoryPage({
   });
 
   const [showMovForm, setShowMovForm] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [movForm, setMovForm] = useState({
     material_id: 1,
     movement_type: 'RECEIPT' as 'RECEIPT' | 'ISSUE',
@@ -38,22 +41,43 @@ export function ProductionInventoryPage({
     reference_note: '',
   });
 
+  const [showMatForm, setShowMatForm] = useState(false);
+  const [matForm, setMatForm] = useState({
+    sku: '',
+    name: '',
+    category: 'Fabric',
+    unit: 'Meters',
+    current_stock: 500,
+    min_stock_level: 200,
+    reorder_qty: 800,
+    unit_cost: 4.5,
+    supplier_id: 1,
+  });
+
+  const [editingMatId, setEditingMatId] = useState<number | null>(null);
+  const [editMinStock, setEditMinStock] = useState<number>(100);
+
   const loadAll = async () => {
-    const [p, m, mv] = await Promise.all([
+    const [p, m, mv, sups] = await Promise.all([
       fetchJson<ProductionPlan[]>('/production/plans'),
       fetchJson<Material[]>('/inventory/materials'),
       fetchJson<StockMovement[]>('/inventory/movements'),
+      fetchJson<Supplier[]>('/suppliers'),
     ]);
     setPlans(p);
     setMaterials(m);
     setMovements(mv);
+    setSuppliers(sups);
     if (m.length > 0 && !m.find((item) => item.id === movForm.material_id)) {
       setMovForm((prev) => ({ ...prev, material_id: m[0].id }));
+    }
+    if (sups.length > 0 && !sups.find((s) => s.id === matForm.supplier_id)) {
+      setMatForm((prev) => ({ ...prev, supplier_id: sups[0].id }));
     }
   };
 
   useEffect(() => {
-    loadAll();
+    loadAll().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load data.'));
   }, []);
 
   const totalTarget = plans.reduce((acc, p) => acc + p.target_qty, 0);
@@ -63,21 +87,60 @@ export function ProductionInventoryPage({
   const lowStockItems = materials.filter((m) => m.current_stock <= m.min_stock_level);
   const lowProdLines = plans.filter((p) => p.target_qty > 0 && (p.actual_qty / p.target_qty) * 100 < 85);
 
-  const handleAddPlan = async (e: React.FormEvent) => {
+  const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setErrorMsg(null);
     try {
-      await postJson('/production/plans', {
-        ...planForm,
-        supervisor_name: activeUser,
-        status: planForm.actual_qty >= planForm.target_qty ? 'Completed' : 'In Progress',
-      });
+      if (editingPlanId !== null) {
+        await patchJson(`/production/plans/${editingPlanId}`, {
+          actual_qty: planForm.actual_qty,
+          rejected_qty: planForm.rejected_qty,
+          status: planForm.actual_qty >= planForm.target_qty ? 'Completed' : 'In Progress',
+          notes: planForm.notes,
+        });
+      } else {
+        await postJson('/production/plans', {
+          ...planForm,
+          supervisor_name: activeUser,
+          status: planForm.actual_qty >= planForm.target_qty ? 'Completed' : 'In Progress',
+        });
+      }
       setShowPlanForm(false);
+      setEditingPlanId(null);
       await loadAll();
       onDataChanged();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save production plan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStartEditPlan = (p: ProductionPlan) => {
+    setEditingPlanId(p.id);
+    setPlanForm({
+      line_name: p.line_name,
+      department: p.department,
+      style_code: p.style_code,
+      target_qty: p.target_qty,
+      actual_qty: p.actual_qty,
+      rejected_qty: p.rejected_qty,
+      shift: p.shift,
+      notes: p.notes || '',
+    });
+    setShowPlanForm(true);
+  };
+
+  const handleDeletePlan = async (id: number) => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await deleteJson(`/production/plans/${id}`);
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete production plan.');
     } finally {
       setSaving(false);
     }
@@ -118,6 +181,38 @@ export function ProductionInventoryPage({
     }
   };
 
+  const handleAddMaterial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/inventory/materials', matForm);
+      setShowMatForm(false);
+      setMatForm((prev) => ({ ...prev, sku: '', name: '' }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create material.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveMinStock = async (matId: number) => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await patchJson(`/inventory/materials/${matId}`, { min_stock_level: editMinStock });
+      setEditingMatId(null);
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update min stock level.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <ModuleHeader
@@ -128,7 +223,10 @@ export function ProductionInventoryPage({
         actions={
           <>
             <button
-              onClick={() => setShowPlanForm((v) => !v)}
+              onClick={() => {
+                setEditingPlanId(null);
+                setShowPlanForm((v) => !v);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Log Production
@@ -139,6 +237,12 @@ export function ProductionInventoryPage({
             >
               <ArrowDownUp className="w-4 h-4" /> Stock Receipt / Issue
             </button>
+            <button
+              onClick={() => setShowMatForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> Add Material
+            </button>
           </>
         }
       />
@@ -146,11 +250,12 @@ export function ProductionInventoryPage({
       {errorMsg && (
         <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
           <span>{errorMsg}</span>
-          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">Dismiss</button>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* Shortage & Low Productivity Alert Strip */}
       {(lowStockItems.length > 0 || lowProdLines.length > 0) && (
         <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
@@ -202,17 +307,20 @@ export function ProductionInventoryPage({
         />
       </div>
 
-      {/* Add Production Form */}
+      {/* Add / Edit Production Form */}
       {showPlanForm && (
-        <form onSubmit={handleAddPlan} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">Record New Production Plan & Output</h3>
+        <form onSubmit={handleSavePlan} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+          <h3 className="text-sm font-bold text-slate-900">
+            {editingPlanId !== null ? `Edit Production Plan #${editingPlanId}` : 'Record New Production Plan & Output'}
+          </h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Line</label>
               <select
+                disabled={editingPlanId !== null}
                 value={planForm.line_name}
                 onChange={(e) => setPlanForm({ ...planForm, line_name: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs disabled:bg-slate-100"
               >
                 <option>Line A</option>
                 <option>Line B</option>
@@ -225,9 +333,10 @@ export function ProductionInventoryPage({
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Department</label>
               <select
+                disabled={editingPlanId !== null}
                 value={planForm.department}
                 onChange={(e) => setPlanForm({ ...planForm, department: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs disabled:bg-slate-100"
               >
                 <option>Sewing</option>
                 <option>Cutting</option>
@@ -239,9 +348,10 @@ export function ProductionInventoryPage({
               <label className="block text-xs font-medium text-slate-600 mb-1">Style Code</label>
               <input
                 required
+                disabled={editingPlanId !== null}
                 value={planForm.style_code}
                 onChange={(e) => setPlanForm({ ...planForm, style_code: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs disabled:bg-slate-100"
               />
             </div>
             <div>
@@ -249,9 +359,10 @@ export function ProductionInventoryPage({
               <input
                 type="number"
                 required
+                disabled={editingPlanId !== null}
                 value={planForm.target_qty}
                 onChange={(e) => setPlanForm({ ...planForm, target_qty: Number(e.target.value) })}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs disabled:bg-slate-100"
               />
             </div>
             <div>
@@ -285,7 +396,10 @@ export function ProductionInventoryPage({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setShowPlanForm(false)}
+                onClick={() => {
+                  setShowPlanForm(false);
+                  setEditingPlanId(null);
+                }}
                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
               >
                 Cancel
@@ -295,7 +409,7 @@ export function ProductionInventoryPage({
                 disabled={saving}
                 className="rounded-lg bg-slate-900 hover:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
               >
-                {saving ? 'Saving...' : 'Save Record'}
+                {saving ? 'Saving...' : editingPlanId !== null ? 'Update Record' : 'Save Record'}
               </button>
             </div>
           </div>
@@ -372,6 +486,93 @@ export function ProductionInventoryPage({
         </form>
       )}
 
+      {/* Add Material Form */}
+      {showMatForm && (
+        <form onSubmit={handleAddMaterial} className="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs space-y-4">
+          <h3 className="text-sm font-bold text-slate-900">Register New Material SKU</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">SKU</label>
+              <input
+                required
+                placeholder="e.g. FAB-LIN-10"
+                value={matForm.sku}
+                onChange={(e) => setMatForm({ ...matForm, sku: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Material Name</label>
+              <input
+                required
+                placeholder="Material name"
+                value={matForm.name}
+                onChange={(e) => setMatForm({ ...matForm, name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Category</label>
+              <select
+                value={matForm.category}
+                onChange={(e) => setMatForm({ ...matForm, category: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              >
+                <option>Fabric</option>
+                <option>Trims</option>
+                <option>Thread</option>
+                <option>Packaging</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Unit</label>
+              <input
+                required
+                value={matForm.unit}
+                onChange={(e) => setMatForm({ ...matForm, unit: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Opening Stock</label>
+              <input
+                type="number"
+                required
+                value={matForm.current_stock}
+                onChange={(e) => setMatForm({ ...matForm, current_stock: Number(e.target.value) })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Min Reorder Level</label>
+              <input
+                type="number"
+                required
+                value={matForm.min_stock_level}
+                onChange={(e) => setMatForm({ ...matForm, min_stock_level: Number(e.target.value) })}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMatForm(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Material'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Sub-Tabs */}
       <div className="flex gap-2 border-b border-slate-200 pb-2">
         {[
@@ -404,7 +605,7 @@ export function ProductionInventoryPage({
                 <th className="py-3 px-4 text-right">Rejected</th>
                 <th className="py-3 px-4">Efficiency</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Quick Update</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -439,12 +640,26 @@ export function ProductionInventoryPage({
                     <td className="py-3 px-4">
                       <Badge label={p.status} tone={statusTone(p.status)} />
                     </td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-1">
                       <button
                         onClick={() => handleQuickLogOutput(p, 25)}
                         className="rounded border border-slate-200 hover:bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer"
                       >
                         +25 pcs
+                      </button>
+                      <button
+                        onClick={() => handleStartEditPlan(p)}
+                        title="Edit plan"
+                        className="inline-flex items-center rounded border border-slate-200 hover:bg-slate-100 p-1 text-slate-600 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDeletePlan(p.id)}
+                        title="Delete plan"
+                        className="inline-flex items-center rounded border border-rose-200 hover:bg-rose-50 p-1 text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </td>
                   </tr>
@@ -482,8 +697,34 @@ export function ProductionInventoryPage({
                     <td className={`py-3 px-4 text-right font-mono font-bold ${isLow ? 'text-rose-600' : 'text-slate-900'}`}>
                       {m.current_stock.toLocaleString()} {m.unit}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono text-slate-500">
-                      {m.min_stock_level.toLocaleString()} {m.unit}
+                    <td className="py-3 px-4 text-right font-mono text-slate-600">
+                      {editingMatId === m.id ? (
+                        <span className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            value={editMinStock}
+                            onChange={(e) => setEditMinStock(Number(e.target.value))}
+                            className="w-16 rounded border border-slate-300 px-1.5 py-0.5 text-right text-xs"
+                          />
+                          <button
+                            onClick={() => handleSaveMinStock(m.id)}
+                            className="rounded bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            setEditingMatId(m.id);
+                            setEditMinStock(m.min_stock_level);
+                          }}
+                          className="hover:underline cursor-pointer"
+                          title="Click to edit min reorder level"
+                        >
+                          {m.min_stock_level.toLocaleString()} {m.unit}
+                        </button>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right font-mono">${m.unit_cost.toFixed(2)}</td>
                     <td className="py-3 px-4 text-slate-600">{m.supplier_name || '—'}</td>

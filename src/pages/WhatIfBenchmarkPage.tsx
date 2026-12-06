@@ -117,13 +117,20 @@ export function WhatIfBenchmarkPage({ activeUser }: { activeUser: string }) {
   const [scenarioName, setScenarioName] = useState('');
   const [benchmarks, setBenchmarks] = useState<BenchmarkData | null>(null);
   const [benchEntity, setBenchEntity] = useState<'lines' | 'departments' | 'employees' | 'suppliers'>('lines');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const runSim = async (customAssumptions = assumptions, days = periodDays) => {
-    const res = await postJson<SimResponse>('/whatif/simulate', {
-      assumptions: customAssumptions,
-      periodDays: days,
-    });
-    setSimResult(res);
+    setErrorMsg(null);
+    try {
+      const res = await postJson<SimResponse>('/whatif/simulate', {
+        assumptions: customAssumptions,
+        periodDays: days,
+      });
+      setSimResult(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Simulation failed.');
+    }
   };
 
   const loadScenarios = async () => {
@@ -136,22 +143,30 @@ export function WhatIfBenchmarkPage({ activeUser }: { activeUser: string }) {
 
   useEffect(() => {
     runSim();
-    loadScenarios();
-    loadBenchmarks();
+    loadScenarios().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load scenarios.'));
+    loadBenchmarks().catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load benchmarks.'));
   }, [periodDays]);
 
   const handleSaveScenario = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!scenarioName.trim()) return;
-    await postJson('/whatif/scenarios', {
-      name: scenarioName.trim(),
-      description: `Staff ${assumptions.staffingDeltaPct >= 0 ? '+' : ''}${assumptions.staffingDeltaPct}%, Shift: ${assumptions.shiftMode}, Machine +${assumptions.machineCapacityBoostPct}%`,
-      created_by: activeUser,
-      assumptions,
-      periodDays,
-    });
-    setScenarioName('');
-    await loadScenarios();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/whatif/scenarios', {
+        name: scenarioName.trim(),
+        description: `Staff ${assumptions.staffingDeltaPct >= 0 ? '+' : ''}${assumptions.staffingDeltaPct}%, Shift: ${assumptions.shiftMode}, Machine +${assumptions.machineCapacityBoostPct}%`,
+        created_by: activeUser,
+        assumptions,
+        periodDays,
+      });
+      setScenarioName('');
+      await loadScenarios();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save scenario.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleReset = () => {
@@ -188,6 +203,15 @@ export function WhatIfBenchmarkPage({ activeUser }: { activeUser: string }) {
           </div>
         }
       />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Primary Mode Switch */}
       <div className="flex gap-2 border-b border-slate-200 pb-2">
@@ -351,9 +375,10 @@ export function WhatIfBenchmarkPage({ activeUser }: { activeUser: string }) {
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
                 >
-                  <BookmarkPlus className="w-3.5 h-3.5" /> Save
+                  <BookmarkPlus className="w-3.5 h-3.5" /> {saving ? 'Saving...' : 'Save'}
                 </button>
               </form>
             </div>
