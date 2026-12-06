@@ -11,6 +11,12 @@ let initPromise = null;
 async function ensureInitialized() {
   if (!initPromise) {
     initPromise = (async () => {
+      try {
+        const existing = await queryOne('SELECT COUNT(*)::int as c FROM problems');
+        if (existing && existing.c > 0) return;
+      } catch {
+        // Table doesn't exist yet; fall through to initSchema
+      }
       await initSchema();
       await seedDatabase();
       const row = await queryOne('SELECT COUNT(*)::int as c FROM problems');
@@ -64,82 +70,83 @@ app.get(
     const today = new Date().toISOString().slice(0, 10);
     const currentMonth = today.slice(0, 7);
 
-    const prodStats = await queryOne(`
-      SELECT COALESCE(SUM(target_qty), 0)::int as target_qty,
-             COALESCE(SUM(actual_qty), 0)::int as actual_qty,
-             COALESCE(SUM(rejected_qty), 0)::int as rejected_qty
-      FROM production_plans
-    `);
-
-    const lowStockRow = await queryOne(`
-      SELECT COUNT(*)::int as count FROM materials WHERE current_stock <= min_stock_level
-    `);
-
-    const qcStats = await queryOne(`
-      SELECT COALESCE(SUM(inspected_qty), 0)::int as inspected,
-             COALESCE(SUM(passed_qty), 0)::int as passed,
-             COALESCE(SUM(failed_qty), 0)::int as failed
-      FROM quality_inspections
-    `);
-
-    const attStats = await queryOne(
-      `SELECT COUNT(*)::int as total,
-              SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END)::int as present,
-              SUM(CASE WHEN status = 'Late' THEN 1 ELSE 0 END)::int as late,
-              SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END)::int as absent,
-              COALESCE(SUM(overtime_hours), 0)::float as overtime
-       FROM workforce_attendance
-       WHERE date = $1`,
-      [today]
-    );
-
-    const machineStats = await queryOne(`
-      SELECT COUNT(*)::int as total,
-             SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as operational,
-             SUM(CASE WHEN status = 'Maintenance' THEN 1 ELSE 0 END)::int as maintenance,
-             SUM(CASE WHEN status = 'Breakdown' THEN 1 ELSE 0 END)::int as breakdown
-      FROM machines
-    `);
-
-    const orderStats = await queryOne(`
-      SELECT COUNT(*)::int as total,
-             SUM(CASE WHEN dispatch_status = 'Delayed' THEN 1 ELSE 0 END)::int as delayed,
-             SUM(CASE WHEN dispatch_status = 'Dispatched' THEN 1 ELSE 0 END)::int as dispatched,
-             COALESCE(SUM(ordered_qty), 0)::int as ordered_qty,
-             COALESCE(SUM(completed_qty), 0)::int as completed_qty
-      FROM customer_orders
-    `);
-
-    const budgetRow = await queryOne(
-      `SELECT COALESCE(SUM(allocated_amount), 0)::float as total FROM budgets WHERE period_month = $1`,
-      [currentMonth]
-    );
-    const expenseRow = await queryOne(`SELECT COALESCE(SUM(amount), 0)::float as total FROM expenses`);
-    const safetyRow = await queryOne(`SELECT COUNT(*)::int as count FROM safety_records WHERE status = 'Action Required'`);
-
-    const openProblems = await queryAll(`
-      SELECT p.*, u.name as assigned_name, u.role as assigned_role
-      FROM problems p
-      LEFT JOIN users u ON p.assigned_to_user_id = u.id
-      WHERE p.status != 'Resolved'
-      ORDER BY p.priority_score DESC
-    `);
-
-    const lineRows = await queryAll(`
-      SELECT line_name, department,
-             SUM(target_qty)::int as target_qty,
-             SUM(actual_qty)::int as actual_qty,
-             SUM(rejected_qty)::int as rejected_qty
-      FROM production_plans
-      GROUP BY line_name, department
-    `);
+    const [
+      prodStats,
+      lowStockRow,
+      qcStats,
+      attStats,
+      machineStats,
+      orderStats,
+      budgetRow,
+      expenseRow,
+      safetyRow,
+      openProblems,
+      lineRows,
+      unreadRow,
+    ] = await Promise.all([
+      queryOne(`
+        SELECT COALESCE(SUM(target_qty), 0)::int as target_qty,
+               COALESCE(SUM(actual_qty), 0)::int as actual_qty,
+               COALESCE(SUM(rejected_qty), 0)::int as rejected_qty
+        FROM production_plans
+      `),
+      queryOne(`SELECT COUNT(*)::int as count FROM materials WHERE current_stock <= min_stock_level`),
+      queryOne(`
+        SELECT COALESCE(SUM(inspected_qty), 0)::int as inspected,
+               COALESCE(SUM(passed_qty), 0)::int as passed,
+               COALESCE(SUM(failed_qty), 0)::int as failed
+        FROM quality_inspections
+      `),
+      queryOne(
+        `SELECT COUNT(*)::int as total,
+                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END)::int as present,
+                SUM(CASE WHEN status = 'Late' THEN 1 ELSE 0 END)::int as late,
+                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END)::int as absent,
+                COALESCE(SUM(overtime_hours), 0)::float as overtime
+         FROM workforce_attendance
+         WHERE date = $1`,
+        [today]
+      ),
+      queryOne(`
+        SELECT COUNT(*)::int as total,
+               SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as operational,
+               SUM(CASE WHEN status = 'Maintenance' THEN 1 ELSE 0 END)::int as maintenance,
+               SUM(CASE WHEN status = 'Breakdown' THEN 1 ELSE 0 END)::int as breakdown
+        FROM machines
+      `),
+      queryOne(`
+        SELECT COUNT(*)::int as total,
+               SUM(CASE WHEN dispatch_status = 'Delayed' THEN 1 ELSE 0 END)::int as delayed,
+               SUM(CASE WHEN dispatch_status = 'Dispatched' THEN 1 ELSE 0 END)::int as dispatched,
+               COALESCE(SUM(ordered_qty), 0)::int as ordered_qty,
+               COALESCE(SUM(completed_qty), 0)::int as completed_qty
+        FROM customer_orders
+      `),
+      queryOne(`SELECT COALESCE(SUM(allocated_amount), 0)::float as total FROM budgets WHERE period_month = $1`, [currentMonth]),
+      queryOne(`SELECT COALESCE(SUM(amount), 0)::float as total FROM expenses`),
+      queryOne(`SELECT COUNT(*)::int as count FROM safety_records WHERE status = 'Action Required'`),
+      queryAll(`
+        SELECT p.*, u.name as assigned_name, u.role as assigned_role
+        FROM problems p
+        LEFT JOIN users u ON p.assigned_to_user_id = u.id
+        WHERE p.status != 'Resolved'
+        ORDER BY p.priority_score DESC
+      `),
+      queryAll(`
+        SELECT line_name, department,
+               SUM(target_qty)::int as target_qty,
+               SUM(actual_qty)::int as actual_qty,
+               SUM(rejected_qty)::int as rejected_qty
+        FROM production_plans
+        GROUP BY line_name, department
+      `),
+      queryOne(`SELECT COUNT(*)::int as count FROM notifications WHERE is_read = 0`),
+    ]);
 
     const lineEfficiency = lineRows.map((l) => ({
       ...l,
       efficiencyPct: l.target_qty > 0 ? Number(((l.actual_qty / l.target_qty) * 100).toFixed(1)) : 0,
     }));
-
-    const unreadRow = await queryOne(`SELECT COUNT(*)::int as count FROM notifications WHERE is_read = 0`);
 
     const budgetTotal = budgetRow.total;
     const expenseTotal = expenseRow.total;

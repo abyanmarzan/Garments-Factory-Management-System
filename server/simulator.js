@@ -9,47 +9,44 @@ function daysAgoStr(days) {
 async function getBaselineMetrics(periodDays = 30) {
   const startDate = daysAgoStr(periodDays);
 
-  const prod = await queryOne(
-    `SELECT COALESCE(SUM(target_qty), 0)::int as total_target,
-            COALESCE(SUM(actual_qty), 0)::int as total_actual,
-            COALESCE(SUM(rejected_qty), 0)::int as total_rejected,
-            COUNT(DISTINCT date)::int as active_days
-     FROM production_plans
-     WHERE date >= $1`,
-    [startDate]
-  );
-
-  const qc = await queryOne(
-    `SELECT COALESCE(SUM(inspected_qty), 0)::int as inspected,
-            COALESCE(SUM(failed_qty), 0)::int as failed
-     FROM quality_inspections
-     WHERE date >= $1`,
-    [startDate]
-  );
-
-  const machines = await queryOne(`
-    SELECT COUNT(*)::int as total,
-           SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as operational,
-           COALESCE(AVG(health_score), 0)::float as avg_health
-    FROM machines
-  `);
-
-  const orders = await queryOne(`
-    SELECT COUNT(*)::int as total_orders,
-           SUM(CASE WHEN dispatch_status IN ('In Production', 'Ready to Dispatch', 'Dispatched') THEN 1 ELSE 0 END)::int as on_track_orders,
-           COALESCE(AVG(unit_price), 0)::float as avg_unit_price,
-           COALESCE(SUM(ordered_qty - completed_qty), 0)::int as remaining_units
-    FROM customer_orders
-  `);
-
-  const expenses = await queryOne(`SELECT COALESCE(SUM(amount), 0)::float as total_spend FROM expenses`);
-
-  const att = await queryOne(`
-    SELECT COUNT(*)::int as total_records,
-           SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END)::int as present_records,
-           COALESCE(SUM(overtime_hours), 0)::float as total_ot
-    FROM workforce_attendance
-  `);
+  const [prod, qc, machines, orders, expenses, att] = await Promise.all([
+    queryOne(
+      `SELECT COALESCE(SUM(target_qty), 0)::int as total_target,
+              COALESCE(SUM(actual_qty), 0)::int as total_actual,
+              COALESCE(SUM(rejected_qty), 0)::int as total_rejected,
+              COUNT(DISTINCT date)::int as active_days
+       FROM production_plans
+       WHERE date >= $1`,
+      [startDate]
+    ),
+    queryOne(
+      `SELECT COALESCE(SUM(inspected_qty), 0)::int as inspected,
+              COALESCE(SUM(failed_qty), 0)::int as failed
+       FROM quality_inspections
+       WHERE date >= $1`,
+      [startDate]
+    ),
+    queryOne(`
+      SELECT COUNT(*)::int as total,
+             SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as operational,
+             COALESCE(AVG(health_score), 0)::float as avg_health
+      FROM machines
+    `),
+    queryOne(`
+      SELECT COUNT(*)::int as total_orders,
+             SUM(CASE WHEN dispatch_status IN ('In Production', 'Ready to Dispatch', 'Dispatched') THEN 1 ELSE 0 END)::int as on_track_orders,
+             COALESCE(AVG(unit_price), 0)::float as avg_unit_price,
+             COALESCE(SUM(ordered_qty - completed_qty), 0)::int as remaining_units
+      FROM customer_orders
+    `),
+    queryOne(`SELECT COALESCE(SUM(amount), 0)::float as total_spend FROM expenses`),
+    queryOne(`
+      SELECT COUNT(*)::int as total_records,
+             SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END)::int as present_records,
+             COALESCE(SUM(overtime_hours), 0)::float as total_ot
+      FROM workforce_attendance
+    `),
+  ]);
 
   const activeDays = Math.max(1, prod.active_days || 5);
   const dailyOutput = Math.round(prod.total_actual / activeDays);
@@ -182,25 +179,57 @@ async function runWhatIfSimulation(assumptions = {}, periodDays = 30) {
 async function getBenchmarks(periodDays = 30) {
   const startDate = daysAgoStr(periodDays);
 
-  const deptProd = await queryAll(
-    `SELECT department,
-            SUM(target_qty)::int as target_qty,
-            SUM(actual_qty)::int as actual_qty,
-            SUM(rejected_qty)::int as rejected_qty
-     FROM production_plans
-     WHERE date >= $1
-     GROUP BY department`,
-    [startDate]
-  );
-
-  const deptQC = await queryAll(
-    `SELECT department, SUM(inspected_qty)::int as inspected, SUM(failed_qty)::int as failed
-     FROM quality_inspections WHERE date >= $1 GROUP BY department`,
-    [startDate]
-  );
+  const [deptProd, deptQC, deptSafety, lineProd, lineQC, lineMach, empRows, supRows] = await Promise.all([
+    queryAll(
+      `SELECT department,
+              SUM(target_qty)::int as target_qty,
+              SUM(actual_qty)::int as actual_qty,
+              SUM(rejected_qty)::int as rejected_qty
+       FROM production_plans
+       WHERE date >= $1
+       GROUP BY department`,
+      [startDate]
+    ),
+    queryAll(
+      `SELECT department, SUM(inspected_qty)::int as inspected, SUM(failed_qty)::int as failed
+       FROM quality_inspections WHERE date >= $1 GROUP BY department`,
+      [startDate]
+    ),
+    queryAll(`SELECT department, AVG(compliance_score)::float as avg_safety FROM safety_records GROUP BY department`),
+    queryAll(
+      `SELECT line_name, department,
+              SUM(target_qty)::int as target_qty,
+              SUM(actual_qty)::int as actual_qty,
+              SUM(rejected_qty)::int as rejected_qty
+       FROM production_plans
+       WHERE date >= $1
+       GROUP BY line_name, department`,
+      [startDate]
+    ),
+    queryAll(
+      `SELECT line_name, SUM(inspected_qty)::int as inspected, SUM(failed_qty)::int as failed
+       FROM quality_inspections WHERE date >= $1 GROUP BY line_name`,
+      [startDate]
+    ),
+    queryAll(`
+      SELECT line_name, AVG(health_score)::float as avg_health,
+             SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as op_count,
+             COUNT(*)::int as total_count
+      FROM machines GROUP BY line_name
+    `),
+    queryAll(`
+      SELECT employee_id, employee_name, department, line_name,
+             COUNT(*)::int as days_logged,
+             SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END)::int as present_days,
+             SUM(CASE WHEN status = 'Late' THEN 1 ELSE 0 END)::int as late_days,
+             SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END)::int as absent_days,
+             COALESCE(SUM(overtime_hours), 0)::float as total_ot
+      FROM workforce_attendance
+      GROUP BY employee_id, employee_name, department, line_name
+    `),
+    queryAll('SELECT * FROM suppliers'),
+  ]);
   const qcDeptMap = Object.fromEntries(deptQC.map((d) => [d.department, d]));
-
-  const deptSafety = await queryAll(`SELECT department, AVG(compliance_score)::float as avg_safety FROM safety_records GROUP BY department`);
   const safetyMap = Object.fromEntries(deptSafety.map((s) => [s.department, s.avg_safety]));
 
   const departments = deptProd
@@ -223,30 +252,7 @@ async function getBenchmarks(periodDays = 30) {
     })
     .sort((a, b) => b.compositeScore - a.compositeScore);
 
-  const lineProd = await queryAll(
-    `SELECT line_name, department,
-            SUM(target_qty)::int as target_qty,
-            SUM(actual_qty)::int as actual_qty,
-            SUM(rejected_qty)::int as rejected_qty
-     FROM production_plans
-     WHERE date >= $1
-     GROUP BY line_name, department`,
-    [startDate]
-  );
-
-  const lineQC = await queryAll(
-    `SELECT line_name, SUM(inspected_qty)::int as inspected, SUM(failed_qty)::int as failed
-     FROM quality_inspections WHERE date >= $1 GROUP BY line_name`,
-    [startDate]
-  );
   const qcLineMap = Object.fromEntries(lineQC.map((l) => [l.line_name, l]));
-
-  const lineMach = await queryAll(`
-    SELECT line_name, AVG(health_score)::float as avg_health,
-           SUM(CASE WHEN status = 'Operational' THEN 1 ELSE 0 END)::int as op_count,
-           COUNT(*)::int as total_count
-    FROM machines GROUP BY line_name
-  `);
   const machLineMap = Object.fromEntries(lineMach.map((m) => [m.line_name, m]));
 
   const lines = lineProd
@@ -271,17 +277,6 @@ async function getBenchmarks(periodDays = 30) {
     })
     .sort((a, b) => b.compositeScore - a.compositeScore);
 
-  const empRows = await queryAll(`
-    SELECT employee_id, employee_name, department, line_name,
-           COUNT(*)::int as days_logged,
-           SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END)::int as present_days,
-           SUM(CASE WHEN status = 'Late' THEN 1 ELSE 0 END)::int as late_days,
-           SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END)::int as absent_days,
-           COALESCE(SUM(overtime_hours), 0)::float as total_ot
-    FROM workforce_attendance
-    GROUP BY employee_id, employee_name, department, line_name
-  `);
-
   const employees = empRows
     .map((e) => {
       const attendancePct = e.days_logged > 0 ? ((e.present_days + e.late_days) / e.days_logged) * 100 : 100;
@@ -301,7 +296,6 @@ async function getBenchmarks(periodDays = 30) {
     })
     .sort((a, b) => b.reliabilityScore - a.reliabilityScore);
 
-  const supRows = await queryAll('SELECT * FROM suppliers');
   const suppliers = supRows
     .map((s) => {
       const onTimePct = s.total_deliveries > 0 ? (s.on_time_deliveries / s.total_deliveries) * 100 : 100;

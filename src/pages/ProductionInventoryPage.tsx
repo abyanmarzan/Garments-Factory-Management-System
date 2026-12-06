@@ -29,6 +29,8 @@ export function ProductionInventoryPage({
   });
 
   const [showMovForm, setShowMovForm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [movForm, setMovForm] = useState({
     material_id: 1,
     movement_type: 'RECEIPT' as 'RECEIPT' | 'ISSUE',
@@ -63,36 +65,57 @@ export function ProductionInventoryPage({
 
   const handleAddPlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/production/plans', {
-      ...planForm,
-      supervisor_name: activeUser,
-      status: planForm.actual_qty >= planForm.target_qty ? 'Completed' : 'In Progress',
-    });
-    setShowPlanForm(false);
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/production/plans', {
+        ...planForm,
+        supervisor_name: activeUser,
+        status: planForm.actual_qty >= planForm.target_qty ? 'Completed' : 'In Progress',
+      });
+      setShowPlanForm(false);
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save production plan.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleQuickLogOutput = async (plan: ProductionPlan, delta: number) => {
-    const nextActual = Math.max(0, plan.actual_qty + delta);
-    await patchJson(`/production/plans/${plan.id}`, {
-      actual_qty: nextActual,
-      status: nextActual >= plan.target_qty ? 'Completed' : 'In Progress',
-    });
-    await loadAll();
-    onDataChanged();
+    setErrorMsg(null);
+    try {
+      const nextActual = Math.max(0, plan.actual_qty + delta);
+      await patchJson(`/production/plans/${plan.id}`, {
+        actual_qty: nextActual,
+        status: nextActual >= plan.target_qty ? 'Completed' : 'In Progress',
+      });
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update output.');
+    }
   };
 
   const handleAddMovement = async (e: React.FormEvent) => {
     e.preventDefault();
-    await postJson('/inventory/movements', {
-      ...movForm,
-      performed_by: activeUser,
-    });
-    setShowMovForm(false);
-    setMovForm((prev) => ({ ...prev, reference_note: '' }));
-    await loadAll();
-    onDataChanged();
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await postJson('/inventory/movements', {
+        ...movForm,
+        performed_by: activeUser,
+      });
+      setShowMovForm(false);
+      setMovForm((prev) => ({ ...prev, reference_note: '' }));
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to record stock movement.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -119,6 +142,13 @@ export function ProductionInventoryPage({
           </>
         }
       />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
 
       {/* Shortage & Low Productivity Alert Strip */}
       {(lowStockItems.length > 0 || lowProdLines.length > 0) && (
@@ -262,9 +292,10 @@ export function ProductionInventoryPage({
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                disabled={saving}
+                className="rounded-lg bg-slate-900 hover:bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
               >
-                Save Record
+                {saving ? 'Saving...' : 'Save Record'}
               </button>
             </div>
           </div>
@@ -332,9 +363,10 @@ export function ProductionInventoryPage({
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              disabled={saving}
+              className="rounded-lg bg-indigo-600 hover:bg-indigo-700 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
             >
-              Update Stock Balance
+              {saving ? 'Updating...' : 'Update Stock Balance'}
             </button>
           </div>
         </form>

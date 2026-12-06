@@ -15,7 +15,7 @@ const isLocalDb =
 const pool = new Pool({
   connectionString,
   ssl: isLocalDb ? false : { rejectUnauthorized: false },
-  max: 5,
+  max: 10,
   idleTimeoutMillis: 10000,
   connectionTimeoutMillis: 10000,
 });
